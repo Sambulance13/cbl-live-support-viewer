@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<title>Live support · CBL SimLab (simulation)</title>
+<style>
+  :root { --bg:#0b0f14; --fg:#eef2f6; --muted:#9aa7b4; --red:#e5484d; --green:#30a46c; --btn:#1c2530; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--fg); font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  #app { position:fixed; inset:0; display:flex; flex-direction:column; }
+  header { display:flex; align-items:center; gap:10px; padding:10px 14px; padding-top:max(10px,env(safe-area-inset-top)); font-size:14px; }
+  .pill { padding:3px 10px; border-radius:999px; background:var(--btn); color:var(--muted); white-space:nowrap; }
+  .pill.live { background:var(--green); color:#fff; }
+  .code { margin-left:auto; font-variant-numeric:tabular-nums; color:var(--muted); }
+  #pins { display:flex; gap:8px; padding:0 14px 8px; font-variant-numeric:tabular-nums; }
+  .pin { flex:1; background:var(--btn); border-radius:10px; padding:6px 8px; text-align:center; }
+  .pin small { display:block; font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; }
+  .pin b { font-size:20px; }
+  #body { flex:1; min-height:0; display:flex; flex-direction:column; }
+  main { position:relative; flex:3; min-height:0; background:#000; }
+  #log { flex:2; min-height:0; overflow-y:auto; margin:0; padding:6px 14px; list-style:none; font-size:14px; border-top:1px solid #ffffff1a; }
+  #log li { padding:3px 0; border-bottom:1px solid #ffffff0d; }
+  #log time { color:#8fb7e8; font-variant-numeric:tabular-nums; margin-right:8px; }
+  #log .k-shock time, #log .k-shock { color:#ffb86b; }
+  #log .k-drug { color:#b5f5c8; }
+  #log .struck { text-decoration:line-through; color:var(--muted); }
+  #log .empty { color:var(--muted); font-style:italic; }
+  @media (orientation: landscape) { #body { flex-direction:row; } main { flex:3; } #log { flex:2; border-top:0; border-left:1px solid #ffffff1a; } }
+  #remote { width:100%; height:100%; object-fit:contain; background:#000; }
+  #self { position:absolute; right:12px; bottom:12px; width:28%; max-width:180px; aspect-ratio:3/4; object-fit:cover; border-radius:10px; border:2px solid #fff3; background:#222; transform:scaleX(-1); }
+  #self.off { visibility:hidden; }
+  #msg { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; padding:24px; gap:14px; color:var(--muted); }
+  #msg h1 { margin:0; font-size:20px; color:var(--fg); }
+  #msg.hidden { display:none; }
+  footer { display:flex; justify-content:center; gap:14px; padding:12px; padding-bottom:max(12px,env(safe-area-inset-bottom)); }
+  button { border:0; border-radius:999px; padding:14px 20px; font:600 16px system-ui,sans-serif; background:var(--btn); color:var(--fg); min-width:88px; }
+  button.on { background:#fff; color:#000; }
+  button.end { background:var(--red); color:#fff; }
+  button.start { background:var(--green); color:#fff; padding:16px 28px; font-size:18px; }
+  button:disabled { opacity:.4; }
+  .note { font-size:12px; color:var(--muted); text-align:center; padding:0 14px 8px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <span id="status" class="pill">Not connected</span>
+    <span id="timer" class="pill" hidden>In call 00:00</span>
+    <span class="code">Room <b id="code">----</b></span>
+  </header>
+  <div id="pins">
+    <div class="pin"><small>Code time</small><b id="pinCode">--:--</b></div>
+    <div class="pin"><small>Last epinephrine</small><b id="pinEpi">none</b></div>
+    <div class="pin"><small>Last shock</small><b id="pinShock">none</b></div>
+  </div>
+  <div id="body">
+  <main>
+    <video id="remote" playsinline autoplay></video>
+    <video id="self" class="off" playsinline autoplay muted></video>
+    <div id="msg">
+      <h1>Live support: CBL SimLab</h1>
+      <div id="msgText">Simulation only. No real patients.<br>Earphones recommended (stops echo).</div>
+      <button id="start" class="start">Join call</button>
+    </div>
+  </main>
+  <ol id="log" aria-live="polite"><li class="empty">The live log appears here once the wearer connects.</li></ol>
+  </div>
+  <footer>
+    <button id="mute" disabled>Mute</button>
+    <button id="cam" disabled>Camera off</button>
+    <button id="hang" class="end" disabled>Hang up</button>
+  </footer>
+  <div class="note">You see the wearer's view and the simulation's live log (read-only). They see your camera beside the app in their glasses.</div>
+</div>
+<script src="livekit-client.umd.js"></script>
+<script src="livelog.js"></script>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const WEARER = 'quest-wearer';
+
+  // The pass arrives after '#', so it is never sent to the hosting site. Remove it from the address bar straight away.
+  const p = new URLSearchParams(location.hash.slice(1));
+  const url = p.get('u'), token = p.get('t'), code = p.get('c');
+  if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+  if (code && /^\d{4}$/.test(code)) $('code').textContent = code;
+
+  const say = (text, showStart) => { $('msg').classList.remove('hidden'); $('msgText').innerHTML = text; $('start').hidden = !showStart; };
+  const hideMsg = () => $('msg').classList.add('hidden');
+  const setStatus = (text, live) => { $('status').textContent = text; $('status').classList.toggle('live', !!live); };
+
+  if (!window.LivekitClient || !window.CblLiveLog) { say('Page is missing its video library file. Tell the person who sent the link.', false); return; }
+  if (!url || !token || !/^wss:\/\//.test(url)) { say('This link is incomplete. Ask for a new link.', false); return; }
+  try {
+    const claims = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+    if (claims.exp * 1000 < Date.now()) { say('This link has expired. Ask for a new link.', false); return; }
+  } catch { say('This link is damaged. Ask for a new link.', false); return; }
+
+  const LK = window.LivekitClient;
+  const room = new LK.Room({
+    adaptiveStream: true, dynacast: true,
+    audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    videoCaptureDefaults: { facingMode: 'user', resolution: LK.VideoPresets.h360.resolution },
+    publishDefaults: { simulcast: true },
+  });
+
+  let callStart = 0, timerId = 0;
+  const tick = () => {
+    const s = Math.floor((Date.now() - callStart) / 1000);
+    $('timer').textContent = `In call ${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+  };
+  const wearerHere = () => [...room.remoteParticipants.values()].some(x => x.identity === WEARER);
+  function refresh() {
+    if (room.state !== 'connected') return;
+    if (wearerHere()) {
+      setStatus('Wearer connected', true);
+      if (!callStart) { callStart = Date.now(); $('timer').hidden = false; tick(); timerId = setInterval(tick, 1000); }
+      hideMsg();
+    } else {
+      setStatus('Waiting for the wearer', false);
+      say('Waiting for the glasses wearer to press <b>Request live support</b>…', false);
+    }
+  }
+
+  // ---- Live log (one-way, from the headset only; read-only here) ----
+  const live = new window.CblLiveLog.LiveLog();
+  const logEl = $('log'), dec = new TextDecoder();
+  let rendered = '';
+  function renderLog() {
+    const atBottom = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 40;
+    const key = live.entries.map(e => e.seq + ':' + e.text).join('|');
+    if (key !== rendered) {
+      rendered = key;
+      logEl.textContent = '';
+      if (!live.entries.length) { const li = document.createElement('li'); li.className = 'empty'; li.textContent = live.ready ? 'No log entries yet.' : 'Waiting for the log…'; logEl.appendChild(li); }
+      for (const e of live.entries) {
+        const li = document.createElement('li');
+        li.className = 'k-' + e.kind.replace(/[^a-z]/gi, '') + (e.text.startsWith(window.CblLiveLog.STRUCK) ? ' struck' : '');
+        const tm = document.createElement('time'); tm.textContent = window.CblLiveLog.fmt(e.t);
+        li.appendChild(tm); li.appendChild(document.createTextNode(e.text));   // text only, never HTML
+        logEl.appendChild(li);
+      }
+      if (atBottom) logEl.scrollTop = logEl.scrollHeight;   // newest at the bottom; don't yank if they scrolled up
+    }
+  }
+  function renderPins() {
+    if (!live.ready) return;
+    const p = live.pinned();
+    $('pinCode').textContent = p.code; $('pinEpi').textContent = p.epi; $('pinShock').textContent = p.shock;
+  }
+  setInterval(renderPins, 1000);
+
+  room
+    .on(LK.RoomEvent.DataReceived, (payload, participant, kind, topic) => {
+      if (topic !== window.CblLiveLog.TOPIC || !participant || participant.identity !== WEARER) return;
+      if (live.apply(dec.decode(payload))) { renderLog(); renderPins(); }
+    })
+    .on(LK.RoomEvent.TrackSubscribed, (track, pub, part) => {
+      if (track.kind === 'video' && part.identity === WEARER) track.attach($('remote'));
+      if (track.kind === 'audio') document.body.appendChild(track.attach());
+      refresh();
+    })
+    .on(LK.RoomEvent.TrackUnsubscribed, track => { track.detach().forEach(el => { if (el.id !== 'remote') el.remove(); }); })
+    .on(LK.RoomEvent.ParticipantConnected, refresh)
+    .on(LK.RoomEvent.ParticipantDisconnected, refresh)
+    .on(LK.RoomEvent.LocalTrackPublished, pub => { if (pub.track && pub.track.kind === 'video') { pub.track.attach($('self')); $('self').classList.remove('off'); } })
+    .on(LK.RoomEvent.Reconnecting, () => setStatus('Reconnecting…', false))
+    .on(LK.RoomEvent.Reconnected, refresh)
+    .on(LK.RoomEvent.Disconnected, () => {
+      clearInterval(timerId); $('timer').hidden = true;
+      setStatus('Not connected', false);
+      ['mute', 'cam', 'hang'].forEach(b => $(b).disabled = true);
+      $('self').classList.add('off');
+      say('Call ended.', false);
+    });
+
+  $('start').onclick = async () => {
+    $('start').disabled = true;
+    setStatus('Connecting…', false);
+    try {
+      await room.connect(url, token);
+      await room.startAudio();
+      try { await room.localParticipant.enableCameraAndMicrophone(); }
+      catch { say('Camera or microphone blocked. You can still watch; allow them in browser settings to talk.', false); }
+      ['mute', 'cam', 'hang'].forEach(b => $(b).disabled = false);
+      refresh();
+    } catch (e) {
+      setStatus('Not connected', false);
+      $('start').disabled = false;
+      say('Could not connect. Check the internet connection and try again.', true);
+    }
+  };
+  $('mute').onclick = async () => {
+    const on = room.localParticipant.isMicrophoneEnabled;
+    await room.localParticipant.setMicrophoneEnabled(!on);
+    $('mute').textContent = on ? 'Unmute' : 'Mute'; $('mute').classList.toggle('on', on);
+  };
+  $('cam').onclick = async () => {
+    const on = room.localParticipant.isCameraEnabled;
+    await room.localParticipant.setCameraEnabled(!on);
+    $('cam').textContent = on ? 'Camera on' : 'Camera off'; $('cam').classList.toggle('on', on);
+    $('self').classList.toggle('off', on);
+  };
+  $('hang').onclick = () => room.disconnect();
+  window.addEventListener('pagehide', () => room.disconnect());
+})();
+</script>
+</body>
+</html>
